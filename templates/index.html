@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HARMATTAN-PT — Full-Spectrum Pentest Platform</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⬡</text></svg>">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<script>
+  window.HPT_TOKEN = {{ token|tojson }};
+  window.HPT_VERSION = {{ version|tojson }};
+  window.HPT_LEGAL = {{ legal_ack|tojson }};
+  window.HPT_PHASES = {{ phases|tojson }};
+</script>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot">⬡</span> HARMATTAN-PT
+      <small>Full-Spectrum Pentest · v{{ version }}</small>
+    </div>
+    <div class="status-cluster">
+      <div class="status-pill" id="st-nmap"><span class="led"></span> nmap</div>
+      <div class="status-pill" id="st-auth"><span class="led"></span> auth</div>
+      <div class="eng-chip" id="eng-chip">Aucun engagement</div>
+    </div>
+  </header>
+
+  <aside class="sidebar">
+    <div class="nav-item active" data-view="home"><span class="n">00</span> Engagements</div>
+    <div class="nav-item" data-view="scope"><span class="n">01</span> Scope & Auth</div>
+    <div class="nav-item" data-view="ops"><span class="n">02</span> Opérations PTES</div>
+    <div class="nav-item" data-view="methodo"><span class="n">03</span> Méthodologie</div>
+    <div class="nav-item" data-view="findings"><span class="n">04</span> Findings</div>
+    <div class="nav-item" data-view="checklist"><span class="n">05</span> Checklist</div>
+    <div class="nav-item" data-view="evidence"><span class="n">06</span> Preuves</div>
+    <div class="nav-item" data-view="results"><span class="n">07</span> Résultats</div>
+    <div class="nav-item" data-view="report"><span class="n">08</span> Rapport</div>
+    <div class="sidebar-footer">
+      Tests <b>autorisés</b> uniquement.<br>
+      HARMATTAN-PT · NACF
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="job-bar" class="job-bar hidden">
+      <div class="job-meta"><span id="job-kind">job</span> <span id="job-msg"></span></div>
+      <div class="job-track"><div id="job-fill" class="job-fill"></div></div>
+      <button class="mini danger" id="btn-job-cancel" type="button">Annuler</button>
+    </div>
+
+    <!-- HOME -->
+    <section class="view active" id="view-home">
+      <div class="view-header">
+        <div>
+          <h1>Engagements</h1>
+          <p>Crée un engagement, valide l'autorisation, lance le pipeline complet.</p>
+        </div>
+        <button id="btn-new-eng">+ Nouvel engagement</button>
+      </div>
+      <div class="panel">
+        <div id="eng-list" class="empty-state"><div class="icon">◌</div>Aucun engagement — crée le premier.</div>
+      </div>
+    </section>
+
+    <!-- SCOPE -->
+    <section class="view" id="view-scope">
+      <div class="view-header">
+        <div>
+          <h1>Scope & Autorisation</h1>
+          <p>Cadre légal obligatoire avant tout scan actif.</p>
+        </div>
+      </div>
+      <div class="panel" id="auth-panel">
+        <h2>Autorisation légale</h2>
+        <p class="legal-text" id="legal-text"></p>
+        <div class="controls-row">
+          <input type="text" id="auth-by" placeholder="Ton nom / organisme" style="width:220px">
+          <label class="check-label"><input type="checkbox" id="auth-ack"> J'accepte le cadre légal</label>
+          <button id="btn-authorize">Valider l'autorisation</button>
+        </div>
+        <div id="auth-status" class="meta" style="margin-top:10px;"></div>
+      </div>
+      <div class="panel">
+        <h2>Cibles in-scope</h2>
+        <div class="controls-row" style="margin-bottom:12px;">
+          <input type="text" id="tgt-value" placeholder="IP / domaine / CIDR / URL" style="width:260px">
+          <select id="tgt-kind">
+            <option value="host">Host / IP</option>
+            <option value="domain">Domain</option>
+            <option value="cidr">CIDR</option>
+            <option value="url">URL</option>
+          </select>
+          <input type="text" id="tgt-notes" placeholder="notes" style="width:160px">
+          <button id="btn-add-tgt">Ajouter</button>
+        </div>
+        <div id="tgt-list"></div>
+      </div>
+    </section>
+
+    <!-- OPS -->
+    <section class="view" id="view-ops">
+      <div class="view-header">
+        <div>
+          <h1>Opérations</h1>
+          <p>Pipeline full auto ou modules unitaires — jobs async.</p>
+        </div>
+        <button id="btn-full-run">⚡ Pipeline complet</button>
+      </div>
+
+      <div class="stat-grid" style="margin-bottom:16px;">
+        <div class="stat-card"><div class="v" id="op-findings">0</div><div class="l">Findings</div></div>
+        <div class="stat-card"><div class="v" id="op-targets">0</div><div class="l">Cibles</div></div>
+        <div class="stat-card"><div class="v" id="op-check">0%</div><div class="l">Checklist</div></div>
+        <div class="stat-card"><div class="v" id="op-auth">—</div><div class="l">Autorisé</div></div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <h2>Cible d'opération</h2>
+          <div class="controls-row">
+            <select id="op-target" style="min-width:240px"><option value="">— scope —</option></select>
+            <input type="text" id="op-target-manual" placeholder="override manuel" style="width:180px">
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Profil nmap</h2>
+          <select id="nmap-profile" style="min-width:260px"></select>
+        </div>
+      </div>
+
+      <div class="ops-grid">
+        <div class="op-card"><h3>01 Recon / OSINT</h3><p>DNS · WHOIS · subs · crt.sh · dig</p><button data-mod="recon">Lancer</button></div>
+        <div class="op-card"><h3>02 Discovery</h3><p>Ping sweep CIDR</p><button data-mod="discover">Lancer</button></div>
+        <div class="op-card"><h3>03 Nmap</h3><p>Ports · services · NSE</p><button data-mod="nmap">Lancer</button></div>
+        <div class="op-card"><h3>04 Enum</h3><p>Banners · SMB</p><button data-mod="enum">Lancer</button></div>
+        <div class="op-card"><h3>05 Vulns / CVE</h3><p>NVD + misconfigs services</p><button data-mod="vuln">Lancer</button></div>
+        <div class="op-card"><h3>06 Web OWASP</h3><p>Headers · TLS · paths · forms</p><button data-mod="web">Lancer</button></div>
+        <div class="op-card"><h3>07 Active Directory</h3><p>Ports DC · LDAP · SMB null</p><button data-mod="ad">Lancer</button></div>
+        <div class="op-card"><h3>08 Auth / Creds</h3><p>Surface auth (no brute)</p><button data-mod="creds">Lancer</button></div>
+        <div class="op-card"><h3>09 Wireless</h3><p>Tools · ifaces · méthodo Wi‑Fi</p><button data-mod="wireless">Lancer</button></div>
+        <div class="op-card"><h3>10 Exploit research</h3><p>searchsploit lookup</p>
+          <input type="text" id="exploit-query" placeholder="apache 2.4 / smbv1…" style="width:100%;margin-bottom:8px">
+          <button data-mod="exploit-search">Chercher</button>
+        </div>
+        <div class="op-card"><h3>11 Nuclei</h3><p>Templates ProjectDiscovery</p><button data-mod="nuclei">Lancer</button></div>
+        <div class="op-card"><h3>12 Full scope</h3><p>nmap quick sur toutes les cibles</p><button data-mod="full-scope">Lancer</button></div>
+      </div>
+
+      <div class="panel" style="margin-top:16px;">
+        <h2>Import nmap XML</h2>
+        <textarea id="nmap-xml" rows="4" style="width:100%;background:var(--bg-void);border:1px solid var(--border);color:var(--text-hi);border-radius:6px;padding:10px;font-family:var(--font-mono);font-size:11px" placeholder="Colle ici le XML nmap (-oX -)"></textarea>
+        <button id="btn-import-nmap" style="margin-top:10px">Importer XML</button>
+      </div>
+
+      <div class="panel" style="margin-top:16px;">
+        <h2>Hash identifier (offline crack prep)</h2>
+        <div class="controls-row">
+          <input type="text" id="hash-sample" placeholder="colle un hash" style="width:min(480px,100%)">
+          <button class="secondary" id="btn-hashid" type="button">Identifier</button>
+        </div>
+        <pre id="hash-out" class="code-out" style="margin-top:10px;">—</pre>
+      </div>
+    </section>
+
+    <!-- METHODO -->
+    <section class="view" id="view-methodo">
+      <div class="view-header">
+        <div>
+          <h1>Méthodologie complète</h1>
+          <p>PTES · OWASP · Kill Chain · SE · Privesc · Latéral.</p>
+        </div>
+      </div>
+      <div class="panel" id="methodo-box">Chargement…</div>
+    </section>
+
+    <!-- EVIDENCE -->
+    <section class="view" id="view-evidence">
+      <div class="view-header">
+        <div>
+          <h1>Preuves / Evidence</h1>
+          <p>Notes, captures texte, loot documenté pour le rapport.</p>
+        </div>
+        <button id="btn-add-evidence">+ Preuve</button>
+      </div>
+      <div class="panel" id="evidence-box"></div>
+    </section>
+
+    <!-- FINDINGS -->
+    <section class="view" id="view-findings">
+      <div class="view-header">
+        <div>
+          <h1>Findings</h1>
+          <p>Vulnérabilités et observations — auto + manuelles.</p>
+        </div>
+        <button id="btn-add-finding">+ Finding manuel</button>
+      </div>
+      <div class="stat-grid" style="margin-bottom:16px;" id="sev-stats"></div>
+      <div class="panel" id="findings-box"></div>
+    </section>
+
+    <!-- CHECKLIST -->
+    <section class="view" id="view-checklist">
+      <div class="view-header">
+        <div>
+          <h1>Checklist méthodologique</h1>
+          <p>PTES-style — coche au fur et à mesure de l'engagement.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="progress-wrap"><div id="check-bar" class="progress-fill"></div></div>
+        <p class="meta" id="check-label">0%</p>
+        <div id="check-list"></div>
+      </div>
+      <div class="panel">
+        <h2>Post-exploitation guide</h2>
+        <div id="post-guide"></div>
+      </div>
+    </section>
+
+    <!-- RESULTS -->
+    <section class="view" id="view-results">
+      <div class="view-header">
+        <div>
+          <h1>Résultats modules</h1>
+          <p>Sorties brutes des scans de la session.</p>
+        </div>
+        <button class="secondary" id="btn-refresh-results">Rafraîchir</button>
+      </div>
+      <div id="results-box"></div>
+    </section>
+
+    <!-- REPORT -->
+    <section class="view" id="view-report">
+      <div class="view-header">
+        <div>
+          <h1>Rapport</h1>
+          <p>Export professionnel HTML / JSON pour le client.</p>
+        </div>
+        <div class="controls-row">
+          <button id="btn-rep-html">HTML Pro</button>
+          <button class="secondary" id="btn-rep-pdf">PDF Pro</button>
+          <button class="secondary" id="btn-rep-docx">Word DOCX</button>
+          <button class="secondary" id="btn-rep-json">JSON</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Livrables clients disponibles</h2>
+        <ul class="rec-list">
+          <li><b>HTML Pro</b> — couverture, grade, findings détaillés, preuves, print-ready</li>
+          <li><b>PDF Pro</b> — document A4 paginé, en-têtes/pieds de page, tables pro</li>
+          <li><b>Word DOCX</b> — éditable pour personnaliser avant envoi client</li>
+          <li><b>JSON</b> — export machine / archivage / SIEM</li>
+        </ul>
+        <h2 style="margin-top:16px;">Contenu inclus</h2>
+        <ul class="rec-list">
+          <li>Page de garde + classification TLP:AMBER</li>
+          <li>Synthèse exécutive + grade A–F / score 0–100</li>
+          <li>Scope, findings F-001…, remédiations, preuves</li>
+          <li>Activités techniques + cadre légal + prochaines étapes</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Modal new engagement -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <h2>Nouvel engagement</h2>
+    <input type="text" id="m-name" placeholder="Nom (ex: Audit ACME Q2)" style="width:100%;margin-bottom:8px">
+    <input type="text" id="m-client" placeholder="Client" style="width:100%;margin-bottom:8px">
+    <textarea id="m-desc" placeholder="Description / ROE résumé" rows="3" style="width:100%;margin-bottom:12px"></textarea>
+    <div class="controls-row">
+      <button id="m-create">Créer</button>
+      <button class="secondary" id="m-cancel">Annuler</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal finding -->
+<div id="modal-finding" class="modal hidden">
+  <div class="modal-card">
+    <h2>Finding manuel</h2>
+    <input type="text" id="f-title" placeholder="Titre" style="width:100%;margin-bottom:8px">
+    <select id="f-sev" style="width:100%;margin-bottom:8px">
+      <option value="critical">critical</option>
+      <option value="high">high</option>
+      <option value="medium" selected>medium</option>
+      <option value="low">low</option>
+      <option value="info">info</option>
+    </select>
+    <input type="text" id="f-target" placeholder="Cible" style="width:100%;margin-bottom:8px">
+    <textarea id="f-desc" placeholder="Description" rows="3" style="width:100%;margin-bottom:8px"></textarea>
+    <textarea id="f-rem" placeholder="Remédiation" rows="2" style="width:100%;margin-bottom:12px"></textarea>
+    <div class="controls-row">
+      <button id="f-save">Enregistrer</button>
+      <button class="secondary" id="f-cancel">Annuler</button>
+    </div>
+  </div>
+</div>
+
+<div id="activity-log"></div>
+<div id="toast-root"></div>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
