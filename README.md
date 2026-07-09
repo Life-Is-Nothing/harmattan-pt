@@ -1,72 +1,80 @@
-# HARMATTAN-PT v2 — Full PTES Penetration Testing Platform
+# ⬡ HARMATTAN-PT — Full-Spectrum Pentest Platform
 
-Plateforme qui couvre **tout le cycle d’un pentest professionnel** (PTES / OWASP / Kill Chain).
+[![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white)](https://python.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Ethics](https://img.shields.io/badge/Use-Authorized%20only-orange)](#ethics)
 
-> ⚠️ **Autorisation écrite obligatoire** avant tout scan actif.
+**Authorized penetration testing platform** covering the full engagement lifecycle:  
+scope → recon → scanning → enum → web → AD → vulns → findings → checklist → **professional reports**.
 
----
-
-## Couverture complète d’un pentest
-
-| # | Phase | Modules intégrés |
-|---|---|---|
-| 1 | Pré-engagement | Engagements, ROE, NDA checklist, auth légale bloquante |
-| 2 | Recon / OSINT | DNS, WHOIS, subdomains brute, **crt.sh**, dig MX/NS/TXT |
-| 3 | Scanning | Host discovery, nmap multi-profils |
-| 4 | Énumération | Banners, SMB |
-| 5 | Vulnérabilités | **CVE NVD**, misconfigs services, NSE |
-| 6 | Web OWASP | Headers, cookies, TLS, paths, forms, tech fingerprint |
-| 7 | Active Directory | Ports DC, LDAP, SMB null, méthodo abuse paths |
-| 8 | Auth / Passwords | Surface auth, **hash identifier**, méthodo crack offline |
-| 9 | Wireless | Détection tools/ifaces, méthodo WPA/WPS/EAP |
-| 10 | Exploitation | **searchsploit** research + règles PoC (pas d’auto-exploit) |
-| 11 | Post-exploit | Guide privesc Linux/Windows |
-| 12 | Latéral / Pivot | Techniques + checklist |
-| 13 | Social Engineering | Campagne autorisée (plan, métriques) |
-| 14 | Reporting | HTML + JSON, findings, preuves |
-
-**Checklist méthodologique : 65 items** couvrant toutes les phases.
-
-**⚡ Pipeline complet** enchaîne :
-Recon → Nmap → Enum → Vuln/CVE → Web → AD → Creds → Wireless → findings auto.
+> Part of the [HARMATTAN Suite](https://github.com/Life-Is-Nothing/harmattan-suite)
 
 ---
 
-## Lancer
+## Highlights
+
+- **Engagements** with mandatory legal authorization gate  
+- **PTES-style checklist** (65+ items)  
+- Modules: recon, nmap, enum, CVE/NVD, web analyzer, AD probe, wireless survey, Nuclei, exploit research (searchsploit)  
+- **Import nmap XML**, full-scope multi-target scan  
+- Findings lifecycle: open / fixed / accepted / retest  
+- Reports: **HTML · PDF · DOCX · JSON** (client-ready)  
+- Async jobs with progress & cancel  
+
+---
+
+## Quick start
 
 ```bash
-cd ~/harmattan-pt
+git clone https://github.com/Life-Is-Nothing/harmattan-pt.git
+cd harmattan-pt
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+sudo apt install nmap whois   # recommended
 ./hpt.sh
-# → http://127.0.0.1:8090
 ```
 
-Optionnel :
-```bash
-sudo apt install nmap whois dnsutils ldap-utils smbclient exploitdb aircrack-ng
-export NVD_API_KEY=...   # accélère CVE
-```
+Open **http://127.0.0.1:8090**
+
+Optional: install [Nuclei](https://github.com/projectdiscovery/nuclei) for template scanning.
 
 ---
 
-## Ce qui reste volontairement manuel
+## Workflow
 
-- Exploitation réelle / reverse shells  
-- Password spray massif / brute online  
-- Phishing opérationnel (planifié seulement)  
-- BloodHound collect (méthodo documentée)  
-
-→ Documente dans **Findings** + **Preuves**, puis exporte le **Rapport**.
+1. Create engagement → add scope targets  
+2. Validate **legal authorization** (required for active modules)  
+3. Run pipeline or individual modules  
+4. Manage findings + checklist  
+5. Export professional report  
 
 ---
 
-## Structure
+## What it does *not* do
 
-```
-modules/
-  recon/     scan/     enum/     vuln/
-  web/       ad/       creds/    password/
-  wireless/  exploit/  privesc/  methodo/
-  post/      report/
-```
+- No automated exploitation / reverse shells  
+- No mass password spraying by default  
+- No deceptive phishing kits  
 
-**Version :** 2.0.0 · NACF · Audit éthique uniquement
+Manual techniques remain documented for **authorized** use only.
+
+---
+
+## Suite
+
+| Repo | Role |
+|---|---|
+| [harmattan](https://github.com/Life-Is-Nothing/harmattan) | LAN/Wi‑Fi recon |
+| [harmattan-locate](https://github.com/Life-Is-Nothing/harmattan-locate) | Consent location |
+| [harmattan-hub](https://github.com/Life-Is-Nothing/harmattan-hub) | Hub & alerts |
+
+---
+
+## Author
+
+**Mohamed Adoungouss Ibrahim** · NACF · Niger  
+[@Life-Is-Nothing](https://github.com/Life-Is-Nothing)
+
+## License
+
+MIT — see [LICENSE](LICENSE)
