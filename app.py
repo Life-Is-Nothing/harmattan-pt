@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import secrets
 from functools import wraps
+from pathlib import Path
 
 from flask import Flask, Response, jsonify, render_template, request
 
@@ -22,6 +23,7 @@ from core import db
 from core.config import (
     API_TOKEN,
     AUTO_TOKEN,
+    EVIDENCE_DIR,
     HOST,
     LEGAL_ACK,
     PHASES,
@@ -33,11 +35,15 @@ from core.config import (
 from core.jobs import manager as jobs
 from core.logging_setup import get_logger, setup_logging
 from core.validation import ValidationError, validate_cidr, validate_target, validate_url
-from modules.ad import ad_enum, ad_methodology
+from modules.ad import ad_enum, ad_methodology, import_bloodhound
+from modules.cloud import cloud_recon
+from modules.coverage import coverage_report
 from modules.creds import default_checks
 from modules.enum import enumerate_target
+from modules.enum.extra import db_ports_enum, nfs_enum
 from modules.exploit import exploit_methodology, exploit_research
 from modules.import_nmap import import_nmap_xml
+from modules.manual import owasp_manual_pack, seed_manual_findings
 from modules.methodo import full_methodology, kill_chain, social_engineering_guide
 from modules.nuclei_scan import nuclei_available, run_nuclei
 from modules.password import identify_hash, password_methodology
@@ -52,6 +58,22 @@ from modules.report import (
     build_pdf_report,
 )
 from modules.scan import host_discovery, list_profiles, nmap_available, run_nmap
+from modules.tools_ext import (
+    dirbust,
+    enum4linux_scan,
+    ensure_local_wordlist,
+    nbtscan_host,
+    nikto_scan,
+    smb_enum,
+    smbmap_scan,
+    snmp_check,
+    sslscan_target,
+    subfinder_enum,
+    tool_inventory,
+    tool_inventory_rich,
+    whatweb_scan,
+    windows_enum_bundle,
+)
 from modules.vuln import correlate_vulns
 from modules.web import analyze_web
 from modules.wireless import wireless_assessment
@@ -59,7 +81,26 @@ from modules.wireless import wireless_assessment
 setup_logging()
 log = get_logger("hpt.app")
 ensure_dirs()
+ensure_local_wordlist()
 db.init_db()
+
+# PATH: nuclei/subfinder + enum4linux/smbmap/john/nbtscan in ~/.local/bin
+import os as _os
+from pathlib import Path as _Path
+for _extra in (
+    _Path.home() / "go" / "bin",
+    _Path.home() / ".local" / "bin",
+    _Path.home() / "tools" / "pentest",
+):
+    _s = str(_extra)
+    if _extra.is_dir() and _s not in _os.environ.get("PATH", ""):
+        _os.environ["PATH"] = _s + ":" + _os.environ.get("PATH", "")
+# force tools_ext path refresh
+try:
+    from modules import tools_ext as _te
+    _te._ensure_path()
+except Exception:
+    pass
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = SECRET_KEY
@@ -154,18 +195,29 @@ def health():
 
 @app.route("/api/system")
 def system():
-    tools = {
-        "nmap": nmap_available(),
-    }
-    import shutil
-    for name in ("whois", "smbclient", "traceroute", "nikto", "nuclei", "gobuster", "ffuf"):
-        tools[name] = shutil.which(name) is not None
+    rich = tool_inventory_rich()
+    # flat bool map for UI compat
+    tools = {n: t["ok"] for n, t in rich["tools"].items()}
+    tools["nmap"] = nmap_available() or tools.get("nmap", False)
+    tools["nuclei"] = nuclei_available() or tools.get("nuclei", False)
+    ready = sum(1 for v in tools.values() if v)
+    missing = [n for n, ok in tools.items() if not ok]
     return jsonify({
         "version": VERSION,
         "tools": tools,
+        "tools_detail": rich["tools"],
+        "tools_by_category": rich["by_category"],
+        "tools_ready": ready,
+        "tools_total": len(tools),
+        "tools_missing": missing,
+        "wordlist": rich.get("wordlist"),
+        "seclists": rich.get("seclists"),
+        "tool_paths": rich.get("paths"),
+        "nmap": tools.get("nmap"),  # compat UI legacy
         "phases": PHASES,
         "auth_enabled": bool(_RUNTIME_TOKEN),
         "legal_ack": LEGAL_ACK,
+        "status": "ready" if ready == len(tools) else ("partial" if ready > len(tools) // 2 else "degraded"),
     })
 
 
@@ -506,7 +558,9 @@ def run_mod_exploit(eid):
 
 @app.route("/api/engagements/<int:eid>/run/full", methods=["POST"])
 def run_full_pipeline(eid):
-    """Full automated pipeline — all safe automated modules."""
+    """Full automated pipeline — profile: quick|standard|deep|stealth|light."""
+    from modules.mission import get_scan_profile
+
     db.require_authorized(eid)
     data = request.get_json(force=True, silent=True) or {}
     target = data.get("target") or _first_target(eid)
@@ -519,16 +573,18 @@ def run_full_pipeline(eid):
             url = validate_url(target if target.startswith("http") else f"https://{target}")
         except ValidationError:
             url = None
+    prof = get_scan_profile(data.get("profile") or data.get("scan_profile") or "standard")
+    nmap_profile = data.get("nmap_profile") or prof.get("nmap_profile") or "service"
 
     def work(progress=None):
-        out = {"target": target, "steps": {}}
+        out = {"target": target, "profile": prof.get("label"), "profile_id": data.get("profile") or "standard", "steps": {}}
         if progress:
-            progress(3, "Recon…")
+            progress(3, f"Recon ({prof.get('label')})…")
         out["steps"]["recon"] = _persist(eid, "recon", run_recon(target, progress=progress), target)
 
         if progress:
-            progress(18, "Nmap service…")
-        nmap_r = run_nmap(target, profile=data.get("nmap_profile", "service"), progress=progress)
+            progress(15, f"Nmap {nmap_profile}…")
+        nmap_r = run_nmap(target, profile=nmap_profile, progress=progress)
         out["steps"]["nmap"] = _persist(eid, "nmap", nmap_r, target)
         ports = []
         hosts = nmap_r.get("hosts") or []
@@ -536,43 +592,113 @@ def run_full_pipeline(eid):
             ports.extend(h.get("open_ports") or [])
 
         if progress:
-            progress(35, "Enum…")
+            progress(30, "Enum…")
         out["steps"]["enum"] = _persist(
             eid, "enum", enumerate_target(target, ports=ports or None, progress=progress), target
         )
 
         if progress:
-            progress(48, "Vuln/CVE…")
+            progress(42, "Vuln/CVE…")
         out["steps"]["vuln"] = _persist(
             eid, "vuln", correlate_vulns(hosts, progress=progress), target
         )
 
-        if url:
+        host_only = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+        if url and prof.get("do_web_deep", True):
             if progress:
-                progress(62, "Web OWASP…")
+                progress(50, "Web OWASP…")
             out["steps"]["web"] = _persist(eid, "web", analyze_web(url, progress=progress), url)
+            if progress:
+                progress(55, "WhatWeb…")
+            out["steps"]["whatweb"] = _persist(eid, "whatweb", whatweb_scan(url, progress=progress), url)
+            if prof.get("do_dirbust", True):
+                if progress:
+                    progress(60, "Dirbust…")
+                out["steps"]["dirbust"] = _persist(eid, "dirbust", dirbust(url, progress=progress), url)
+            if prof.get("do_nikto", True):
+                if progress:
+                    progress(66, "Nikto…")
+                out["steps"]["nikto"] = _persist(eid, "nikto", nikto_scan(url, progress=progress), url)
+            if progress:
+                progress(72, "SSLScan…")
+            out["steps"]["sslscan"] = _persist(
+                eid, "sslscan", sslscan_target(host_only, 443, progress=progress), host_only
+            )
+            if prof.get("do_nuclei", True) and nuclei_available():
+                if progress:
+                    progress(78, "Nuclei…")
+                out["steps"]["nuclei"] = _persist(
+                    eid, "nuclei", run_nuclei(url, progress=progress), url
+                )
+
+        if prof.get("do_cloud", True):
+            if progress:
+                progress(82, "Cloud recon…")
+            try:
+                out["steps"]["cloud"] = _persist(
+                    eid, "cloud", cloud_recon(host_only, progress=progress), host_only
+                )
+            except Exception as e:
+                out["steps"]["cloud"] = {"error": str(e)}
+
+        if prof.get("do_windows_enum", True):
+            if progress:
+                progress(86, "Windows enum…")
+            out["steps"]["windows_enum"] = _persist(
+                eid, "windows_enum", windows_enum_bundle(host_only, progress=progress), host_only
+            )
+            out["steps"]["ad"] = _persist(eid, "ad", ad_enum(target, progress=progress), target)
+            out["steps"]["smb"] = _persist(eid, "smb", smb_enum(target, progress=progress), target)
 
         if progress:
-            progress(75, "AD probe…")
-        out["steps"]["ad"] = _persist(eid, "ad", ad_enum(target, progress=progress), target)
+            progress(90, "Services…")
+        if prof.get("do_snmp", True):
+            out["steps"]["snmp"] = _persist(eid, "snmp", snmp_check(host_only, progress=progress), host_only)
+        if prof.get("do_nfs", True):
+            out["steps"]["nfs"] = _persist(eid, "nfs", nfs_enum(host_only, progress=progress), host_only)
+        if prof.get("do_db", True):
+            out["steps"]["db_ports"] = _persist(
+                eid, "db_ports", db_ports_enum(host_only, progress=progress), host_only
+            )
 
         if progress:
-            progress(85, "Auth surface…")
+            progress(95, "Auth surface…")
         out["steps"]["creds"] = _persist(
             eid, "creds", default_checks(target, open_ports=ports, progress=progress), target
         )
 
-        if progress:
-            progress(93, "Wireless inventory…")
-        out["steps"]["wireless"] = _persist(eid, "wireless", wireless_assessment(), "local")
+        if not prof.get("light_ram"):
+            if progress:
+                progress(97, "Wireless…")
+            out["steps"]["wireless"] = _persist(eid, "wireless", wireless_assessment(), "local")
+
+        try:
+            eng = db.get_engagement(eid)
+            out["coverage"] = coverage_report(
+                eng or {}, db.list_checklist(eid), db.list_results(eid, limit=200), db.list_findings(eid)
+            )
+        except Exception:
+            pass
+
+        # Notify Hub on critical findings
+        try:
+            _notify_hub_critical(eid)
+        except Exception:
+            pass
 
         if progress:
-            progress(100, "Pipeline pentest complet")
-        db.log_activity(eid, "full", f"Full PTES pipeline → {target}")
+            progress(100, f"Pipeline {prof.get('label')} terminé")
+        db.log_activity(eid, "full", f"Pipeline {prof.get('label')} → {target}")
         return out
 
-    job = jobs.submit("full", work, engagement_id=eid, message=f"Full PTES {target}")
-    return jsonify({"ok": True, "job_id": job.id})
+    job = jobs.submit(
+        "full",
+        work,
+        engagement_id=eid,
+        message=f"Pipeline {prof.get('label')} {target}",
+    )
+    return jsonify({"ok": True, "job_id": job.id, "profile": data.get("profile") or "standard"})
 
 
 @app.route("/api/nmap-profiles")
@@ -623,6 +749,169 @@ def guide_killchain():
 @app.route("/api/guides/methodology")
 def guide_methodology():
     return jsonify(full_methodology())
+
+
+@app.route("/api/guides/owasp")
+def guide_owasp():
+    return jsonify(owasp_manual_pack())
+
+
+@app.route("/api/engagements/<int:eid>/coverage")
+def eng_coverage(eid):
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Engagement introuvable", 404)
+    db.ensure_checklist_complete(eid)
+    return jsonify(
+        coverage_report(
+            eng,
+            db.list_checklist(eid),
+            db.list_results(eid, limit=300),
+            db.list_findings(eid),
+        )
+    )
+
+
+@app.route("/api/engagements/<int:eid>/run/cloud", methods=["POST"])
+def run_mod_cloud(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or data.get("domain") or _first_target(eid)
+    if not target:
+        return err("no_target", "Domaine/cible requis")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0]
+
+    def work(progress=None):
+        return _persist(eid, "cloud", cloud_recon(host, progress=progress), host)
+
+    job = jobs.submit("cloud", work, engagement_id=eid, message=f"cloud {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/nfs", methods=["POST"])
+def run_mod_nfs(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "nfs", nfs_enum(host, progress=progress), host)
+
+    job = jobs.submit("nfs", work, engagement_id=eid, message=f"nfs {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/db-ports", methods=["POST"])
+def run_mod_db_ports(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "db_ports", db_ports_enum(host, progress=progress), host)
+
+    job = jobs.submit("db-ports", work, engagement_id=eid, message=f"db-ports {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/import/bloodhound", methods=["POST"])
+def import_bh(eid):
+    """Import SharpHound/BloodHound JSON — génère findings chemins."""
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    payload = data.get("data") if "data" in data and not isinstance(data.get("meta"), type(None)) else data
+    # if client wraps { json: ... }
+    if isinstance(data.get("json"), (dict, list, str)):
+        payload = data["json"]
+    result = import_bloodhound(payload)
+    if result.get("error"):
+        return err(result["error"], result.get("message") or "import failed", 400)
+    saved = _persist(eid, "bloodhound", result, "AD")
+    # auto-add findings
+    n = 0
+    for f in result.get("findings") or []:
+        try:
+            db.add_finding(
+                eid,
+                title=f.get("title") or "BloodHound finding",
+                severity=f.get("severity") or "info",
+                phase=f.get("phase") or "ad",
+                target=f.get("target") or "",
+                description=f.get("description") or "",
+                evidence=f.get("evidence") or "bloodhound",
+                remediation=f.get("remediation") or "",
+            )
+            n += 1
+        except Exception:
+            pass
+    db.log_activity(eid, "bloodhound", f"Import BH — {n} findings")
+    return jsonify({"ok": True, "findings_added": n, "result": saved if isinstance(saved, dict) else result})
+
+
+@app.route("/api/engagements/<int:eid>/seed/manual-web", methods=["POST"])
+def seed_manual_web(eid):
+    """Crée des findings templates OWASP manuels pour tests Burp."""
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or data.get("url") or _first_target(eid) or ""
+    templates = seed_manual_findings(target)
+    n = 0
+    for f in templates:
+        db.add_finding(
+            eid,
+            title=f["title"],
+            severity=f.get("severity") or "info",
+            phase=f.get("phase") or "web",
+            target=f.get("target") or target,
+            description=f.get("description") or "",
+            evidence=f.get("evidence") or "manual-template",
+            remediation=f.get("remediation") or "",
+        )
+        n += 1
+    db.log_activity(eid, "manual", f"Seed OWASP templates ×{n}")
+    return jsonify({"ok": True, "added": n, "templates": n})
+
+
+@app.route("/api/engagements/<int:eid>/retest-plan")
+def retest_plan(eid):
+    """Plan de retest: findings open/retest/confirmed prioritaires."""
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    finds = db.list_findings(eid)
+    todo = [
+        f for f in finds
+        if (f.get("status") or "open") in ("open", "confirmed", "retest", "retesting")
+    ]
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    todo.sort(key=lambda x: sev_order.get((x.get("severity") or "info").lower(), 9))
+    return jsonify({
+        "engagement": eng.get("name"),
+        "total_open": len(todo),
+        "items": [
+            {
+                "id": f.get("id"),
+                "title": f.get("title"),
+                "severity": f.get("severity"),
+                "status": f.get("status") or "open",
+                "target": f.get("target"),
+                "phase": f.get("phase"),
+            }
+            for f in todo
+        ],
+        "instructions": [
+            "1. Reproduire chaque finding open/confirmed",
+            "2. Passer en retesting puis fixed ou confirmed",
+            "3. Mettre à jour preuves",
+            "4. Régénérer le rapport",
+        ],
+    })
 
 
 @app.route("/api/tools/hashid", methods=["POST"])
@@ -722,6 +1011,206 @@ def run_mod_nuclei(eid):
     return jsonify({"ok": True, "job_id": job.id, "nuclei_available": nuclei_available()})
 
 
+def _resolve_url(data: dict, eid: int) -> str | None:
+    url = data.get("url") or data.get("target")
+    if not url:
+        url = _first_target(eid)
+    if not url:
+        return None
+    if not str(url).startswith("http"):
+        try:
+            return validate_url(f"https://{url}")
+        except ValidationError:
+            try:
+                return validate_url(f"http://{url}")
+            except ValidationError:
+                return None
+    try:
+        return validate_url(url)
+    except ValidationError:
+        return None
+
+
+@app.route("/api/engagements/<int:eid>/run/dirbust", methods=["POST"])
+def run_mod_dirbust(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    url = _resolve_url(data, eid)
+    if not url:
+        return err("no_url", "URL web requise (https://…)")
+
+    def work(progress=None):
+        return _persist(eid, "dirbust", dirbust(url, tool=data.get("tool", "auto"), progress=progress), url)
+
+    job = jobs.submit("dirbust", work, engagement_id=eid, message=f"dirbust {url}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/nikto", methods=["POST"])
+def run_mod_nikto(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    url = _resolve_url(data, eid)
+    if not url:
+        return err("no_url", "URL web requise")
+
+    def work(progress=None):
+        return _persist(eid, "nikto", nikto_scan(url, progress=progress), url)
+
+    job = jobs.submit("nikto", work, engagement_id=eid, message=f"nikto {url}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/whatweb", methods=["POST"])
+def run_mod_whatweb(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    url = _resolve_url(data, eid)
+    if not url:
+        return err("no_url", "URL web requise")
+
+    def work(progress=None):
+        return _persist(eid, "whatweb", whatweb_scan(url, progress=progress), url)
+
+    job = jobs.submit("whatweb", work, engagement_id=eid, message=f"whatweb {url}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/sslscan", methods=["POST"])
+def run_mod_sslscan(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+    port = int(data.get("port") or 443)
+
+    def work(progress=None):
+        return _persist(eid, "sslscan", sslscan_target(host, port, progress=progress), f"{host}:{port}")
+
+    job = jobs.submit("sslscan", work, engagement_id=eid, message=f"sslscan {host}:{port}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/subfinder", methods=["POST"])
+def run_mod_subfinder(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    domain = data.get("target") or data.get("domain") or _first_target(eid)
+    if not domain:
+        return err("no_target", "Domaine requis")
+    domain = str(domain).replace("https://", "").replace("http://", "").split("/")[0]
+
+    def work(progress=None):
+        return _persist(eid, "subfinder", subfinder_enum(domain, progress=progress), domain)
+
+    job = jobs.submit("subfinder", work, engagement_id=eid, message=f"subfinder {domain}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/smb", methods=["POST"])
+def run_mod_smb(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "smb", smb_enum(host, progress=progress), host)
+
+    job = jobs.submit("smb", work, engagement_id=eid, message=f"smb {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/enum4linux", methods=["POST"])
+def run_mod_enum4linux(eid):
+    """enum4linux / enum4linux-ng — SMB users, shares, policy (authorized only)."""
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+    mode = data.get("mode", "auto")
+
+    def work(progress=None):
+        return _persist(
+            eid, "enum4linux", enum4linux_scan(host, mode=mode, progress=progress), host
+        )
+
+    job = jobs.submit("enum4linux", work, engagement_id=eid, message=f"enum4linux {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/smbmap", methods=["POST"])
+def run_mod_smbmap(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "smbmap", smbmap_scan(host, progress=progress), host)
+
+    job = jobs.submit("smbmap", work, engagement_id=eid, message=f"smbmap {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/windows-enum", methods=["POST"])
+def run_mod_windows_enum(eid):
+    """Bundle: enum4linux + smbclient + smbmap + nbtscan."""
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "windows_enum", windows_enum_bundle(host, progress=progress), host)
+
+    job = jobs.submit("windows-enum", work, engagement_id=eid, message=f"windows enum {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/snmp", methods=["POST"])
+def run_mod_snmp(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+    community = data.get("community") or "public"
+
+    def work(progress=None):
+        return _persist(eid, "snmp", snmp_check(host, community=community, progress=progress), host)
+
+    job = jobs.submit("snmp", work, engagement_id=eid, message=f"snmp {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
+@app.route("/api/engagements/<int:eid>/run/nbtscan", methods=["POST"])
+def run_mod_nbtscan(eid):
+    db.require_authorized(eid)
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target") or _first_target(eid)
+    if not target:
+        return err("no_target", "Cible requise")
+    host = str(target).replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+
+    def work(progress=None):
+        return _persist(eid, "nbtscan", nbtscan_host(host, progress=progress), host)
+
+    job = jobs.submit("nbtscan", work, engagement_id=eid, message=f"nbtscan {host}")
+    return jsonify({"ok": True, "job_id": job.id})
+
+
 @app.route("/api/engagements/<int:eid>/run/full-scope", methods=["POST"])
 def run_full_scope(eid):
     """Run quick nmap service on every in-scope host/domain target."""
@@ -766,7 +1255,23 @@ def run_full_scope(eid):
 
 @app.route("/api/tools-status")
 def system_tools_status():
-    return jsonify({"nuclei": nuclei_available(), "nmap": nmap_available()})
+    rich = tool_inventory_rich()
+    inv = {n: t["ok"] for n, t in rich["tools"].items()}
+    inv["nmap"] = nmap_available() or inv.get("nmap", False)
+    inv["nuclei"] = nuclei_available() or inv.get("nuclei", False)
+    ready = sum(1 for v in inv.values() if v)
+    return jsonify({
+        "tools": inv,
+        "tools_detail": rich["tools"],
+        "tools_ready": ready,
+        "tools_total": len(inv),
+        "wordlist": rich.get("wordlist"),
+        "seclists": rich.get("seclists"),
+        "nuclei": inv.get("nuclei"),
+        "nmap": inv.get("nmap"),
+        "enum4linux": inv.get("enum4linux") or inv.get("enum4linux-ng"),
+        "smbmap": inv.get("smbmap"),
+    })
 
 
 @app.route("/api/engagements/<int:eid>/checklist", methods=["GET"])
@@ -817,19 +1322,123 @@ def _pt_report_data(eid: int):
     }
 
 
+def _report_options_from_request(eng: dict) -> dict:
+    """Merge engagement.meta.report with query/body overrides."""
+    meta = eng.get("meta") or {}
+    base = dict(meta.get("report") or {}) if isinstance(meta.get("report"), dict) else {}
+    # query overrides
+    q = request.args
+    if q.get("theme"):
+        base["theme"] = q.get("theme")
+    if q.get("company"):
+        base["company"] = q.get("company")
+    if q.get("classification"):
+        base["classification"] = q.get("classification")
+    if q.get("doc_version"):
+        base["doc_version"] = q.get("doc_version")
+    if q.get("include_signatures") in ("0", "false", "no"):
+        base["include_signatures"] = False
+    if q.get("include_signatures") in ("1", "true", "yes"):
+        base["include_signatures"] = True
+    if request.method in ("POST", "PUT") and request.is_json:
+        body = request.get_json(silent=True) or {}
+        if isinstance(body.get("options"), dict):
+            base.update(body["options"])
+        for k in ("theme", "company", "classification", "logo_data_uri", "signatures", "include_signatures", "doc_version"):
+            if k in body:
+                base[k] = body[k]
+    return base
+
+
+@app.route("/api/engagements/<int:eid>/report/settings", methods=["GET"])
+def report_settings_get(eid):
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    rep = (eng.get("meta") or {}).get("report") or {}
+    return jsonify({
+        "ok": True,
+        "settings": {
+            "theme": rep.get("theme") or "cabinet",
+            "company": rep.get("company") or "NACF · HARMATTAN-PT",
+            "classification": rep.get("classification") or "TLP:AMBER — Confidentiel client",
+            "doc_version": rep.get("doc_version") or "1.0",
+            "include_signatures": rep.get("include_signatures", True) is not False,
+            "has_logo": bool(rep.get("logo_data_uri")),
+            "signatures": rep.get("signatures") or [],
+        },
+    })
+
+
+@app.route("/api/engagements/<int:eid>/report/settings", methods=["POST"])
+def report_settings_set(eid):
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    data = request.get_json(force=True, silent=True) or {}
+    meta = dict(eng.get("meta") or {})
+    rep = dict(meta.get("report") or {})
+    for k in ("theme", "company", "classification", "doc_version", "include_signatures", "signatures", "logo_data_uri"):
+        if k in data:
+            rep[k] = data[k]
+    # logo clear
+    if data.get("clear_logo"):
+        rep.pop("logo_data_uri", None)
+    meta["report"] = rep
+    updated = db.update_engagement_meta(eid, {"report": rep})
+    db.log_activity(eid, "report", "Paramètres rapport mis à jour")
+    return ok(updated)
+
+
+@app.route("/api/engagements/<int:eid>/report/logo", methods=["POST"])
+def report_logo_upload(eid):
+    """Accept JSON { logo_data_uri: 'data:image/png;base64,...' } or multipart file."""
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    data_uri = None
+    if request.content_type and "multipart" in request.content_type:
+        f = request.files.get("logo") or request.files.get("file")
+        if not f:
+            return err("missing_file", "Fichier logo requis")
+        raw = f.read()
+        if len(raw) > 1_500_000:
+            return err("too_large", "Logo max 1.5 Mo")
+        import base64
+        mime = f.mimetype or "image/png"
+        if not mime.startswith("image/"):
+            return err("invalid_type", "Image requise (png/jpg/svg)")
+        data_uri = f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+    else:
+        body = request.get_json(force=True, silent=True) or {}
+        data_uri = body.get("logo_data_uri") or body.get("logo")
+    if not data_uri or not str(data_uri).startswith("data:image"):
+        return err("invalid_logo", "logo_data_uri data:image/... requis")
+    if len(data_uri) > 2_000_000:
+        return err("too_large", "Logo trop volumineux")
+    eng = db.get_engagement(eid)
+    meta = dict(eng.get("meta") or {})
+    rep = dict(meta.get("report") or {})
+    rep["logo_data_uri"] = data_uri
+    db.update_engagement_meta(eid, {"report": rep})
+    db.log_activity(eid, "report", "Logo client ajouté au rapport")
+    return jsonify({"ok": True, "has_logo": True})
+
+
 @app.route("/api/engagements/<int:eid>/report.html")
 def report_html(eid):
     data = _pt_report_data(eid)
     if not data:
         return err("not_found", "Introuvable", 404)
+    opts = _report_options_from_request(data["eng"])
     html = build_html_report(
         data["eng"], data["targets"], data["findings"], data["checklist"],
-        data["results"], evidence=data["evidence"],
+        data["results"], evidence=data["evidence"], options=opts,
     )
     return Response(
         html,
         mimetype="text/html",
-        headers={"Content-Disposition": f"attachment; filename=hpt_report_{eid}.html"},
+        headers={"Content-Disposition": f"inline; filename=hpt_report_{eid}.html"},
     )
 
 
@@ -838,9 +1447,10 @@ def report_json(eid):
     data = _pt_report_data(eid)
     if not data:
         return err("not_found", "Introuvable", 404)
+    opts = _report_options_from_request(data["eng"])
     payload = build_json_report(
         data["eng"], data["targets"], data["findings"], data["checklist"],
-        data["results_full"], evidence=data["evidence"],
+        data["results_full"], evidence=data["evidence"], options=opts,
     )
     return Response(
         json.dumps(payload, indent=2, default=str),
@@ -854,9 +1464,10 @@ def report_pdf(eid):
     data = _pt_report_data(eid)
     if not data:
         return err("not_found", "Introuvable", 404)
+    opts = _report_options_from_request(data["eng"])
     pdf = build_pdf_report(
         data["eng"], data["targets"], data["findings"], data["checklist"],
-        data["results"], evidence=data["evidence"],
+        data["results"], evidence=data["evidence"], options=opts,
     )
     return Response(
         pdf,
@@ -870,9 +1481,10 @@ def report_docx(eid):
     data = _pt_report_data(eid)
     if not data:
         return err("not_found", "Introuvable", 404)
+    opts = _report_options_from_request(data["eng"])
     docx_bytes = build_docx_report(
         data["eng"], data["targets"], data["findings"], data["checklist"],
-        data["results"], evidence=data["evidence"],
+        data["results"], evidence=data["evidence"], options=opts,
     )
     return Response(
         docx_bytes,
@@ -885,6 +1497,245 @@ def _first_target(eid: int) -> str:
     for t in db.list_targets(eid, in_scope_only=True):
         return t["value"]
     return ""
+
+
+def _notify_hub_critical(eid: int) -> None:
+    """Best-effort: alert Hub if critical/high open findings."""
+    import os
+    import urllib.request
+
+    finds = [
+        f
+        for f in db.list_findings(eid)
+        if (f.get("severity") or "").lower() in ("critical", "high", "critique", "haute")
+        and (f.get("status") or "open") in ("open", "confirmed", "retest")
+    ]
+    if not finds:
+        return
+    eng = db.get_engagement(eid) or {}
+    hub = os.environ.get("HARMATTAN_HUB_URL", "http://127.0.0.1:8077").rstrip("/")
+    token = os.environ.get("HARMATTAN_HUB_TOKEN") or os.environ.get("HHUB_TOKEN") or ""
+    text = (
+        f"PT eng #{eid} «{eng.get('name')}»: {len(finds)} finding(s) critical/high ouverts. "
+        f"Top: {finds[0].get('title', '')[:80]}"
+    )
+    body = json.dumps({"source": "harmattan-pt", "text": text}).encode()
+    req = urllib.request.Request(
+        hub + "/api/alert",
+        data=body,
+        headers={"Content-Type": "application/json", "X-Hub-Token": token, "X-HPT-Token": token},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=3)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Mission wizard · profiles · snapshots · backup · evidence files
+# ---------------------------------------------------------------------------
+@app.route("/api/mission-types")
+def api_mission_types():
+    from modules.mission import list_mission_types
+
+    return jsonify({"missions": list_mission_types()})
+
+
+@app.route("/api/scan-profiles")
+def api_scan_profiles():
+    from modules.mission import list_scan_profiles
+
+    return jsonify({"profiles": list_scan_profiles()})
+
+
+@app.route("/api/engagements/<int:eid>/wizard", methods=["POST"])
+def eng_wizard(eid):
+    """Apply mission type: store meta, mark checklist priorities, optional targets."""
+    from modules.mission import get_mission_type, get_scan_profile
+
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Engagement introuvable", 404)
+    data = request.get_json(force=True, silent=True) or {}
+    mid = data.get("mission") or data.get("type") or "mixte"
+    mission = get_mission_type(mid)
+    profile_id = data.get("profile") or mission.get("scan_profile") or "standard"
+    prof = get_scan_profile(profile_id)
+
+    # targets
+    added = []
+    for t in data.get("targets") or []:
+        if isinstance(t, str):
+            val, kind = t, "host"
+        else:
+            val, kind = t.get("value") or t.get("target"), t.get("kind") or "host"
+        if not val:
+            continue
+        try:
+            row = db.add_target(eid, val, kind, t.get("notes") if isinstance(t, dict) else "")
+            added.append(row)
+        except Exception:
+            pass
+
+    cl = db.apply_mission_checklist(eid, mission.get("checklist_keys") or [])
+    db.update_engagement_meta(
+        eid,
+        {
+            "mission_type": mid,
+            "scan_profile": profile_id,
+            "mission_label": mission.get("label"),
+        },
+    )
+    if data.get("client"):
+        db.update_engagement_fields(eid, client=data["client"])
+    if data.get("name"):
+        db.update_engagement_fields(eid, name=data["name"])
+    if data.get("description"):
+        db.update_engagement_fields(eid, description=data["description"])
+
+    db.log_activity(eid, "wizard", f"Mission {mid} · profile {profile_id}")
+    return jsonify(
+        {
+            "ok": True,
+            "mission": mid,
+            "profile": profile_id,
+            "profile_meta": prof,
+            "modules": mission.get("modules"),
+            "checklist": cl,
+            "targets_added": len(added),
+            "engagement": db.get_engagement(eid),
+        }
+    )
+
+
+@app.route("/api/engagements/<int:eid>/snapshots", methods=["GET"])
+def snapshots_list(eid):
+    return jsonify({"snapshots": db.list_snapshots(eid)})
+
+
+@app.route("/api/engagements/<int:eid>/snapshots", methods=["POST"])
+def snapshots_create(eid):
+    data = request.get_json(force=True, silent=True) or {}
+    label = (data.get("label") or "baseline").strip() or "baseline"
+    snap = db.save_snapshot(eid, label=label)
+    return jsonify({"ok": True, "snapshot": snap})
+
+
+@app.route("/api/engagements/<int:eid>/delta")
+def eng_delta(eid):
+    """Compare current findings to a snapshot (retest)."""
+    sid = request.args.get("snapshot_id") or request.args.get("from")
+    if not sid:
+        snaps = db.list_snapshots(eid)
+        if not snaps:
+            return err("no_snapshot", "Créez d'abord un snapshot (baseline retest)")
+        sid = snaps[0]["id"]
+    try:
+        delta = db.delta_vs_snapshot(eid, int(sid))
+    except ValueError as e:
+        return err("bad_snapshot", str(e), 404)
+    return jsonify(delta)
+
+
+@app.route("/api/engagements/<int:eid>/backup.zip")
+def eng_backup_zip(eid):
+    from modules.backup_export import build_engagement_zip
+
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    evid_dir = EVIDENCE_DIR / str(eid)
+    z = build_engagement_zip(
+        eng,
+        db.list_targets(eid),
+        db.list_findings(eid),
+        db.list_checklist(eid),
+        db.list_results(eid, limit=100),
+        db.list_evidence(eid),
+        snapshots=db.list_snapshots(eid),
+        evidence_files_dir=evid_dir if evid_dir.is_dir() else None,
+    )
+    return Response(
+        z,
+        mimetype="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=hpt_eng_{eid}_backup.zip"},
+    )
+
+
+@app.route("/api/engagements/<int:eid>/evidence/upload", methods=["POST"])
+def evidence_upload(eid):
+    """Upload image proof (PNG/JPG) linked to optional finding_id."""
+    eng = db.get_engagement(eid)
+    if not eng:
+        return err("not_found", "Introuvable", 404)
+    f = request.files.get("file") or request.files.get("image")
+    if not f:
+        return err("missing_file", "Fichier image requis")
+    raw = f.read()
+    if len(raw) > 5_000_000:
+        return err("too_large", "Max 5 Mo")
+    mime = f.mimetype or "image/png"
+    if not mime.startswith("image/"):
+        return err("invalid_type", "Image requise")
+    title = request.form.get("title") or f.filename or "capture"
+    finding_id = request.form.get("finding_id")
+    fid = int(finding_id) if finding_id and str(finding_id).isdigit() else None
+
+    dest_dir = EVIDENCE_DIR / str(eid)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    ext = ".png" if "png" in mime else ".jpg" if "jpeg" in mime or "jpg" in mime else ".bin"
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in (f.filename or "img"))[:80]
+    fname = f"{int(__import__('time').time())}_{safe}"
+    if not fname.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+        fname += ext
+    path = dest_dir / fname
+    path.write_bytes(raw)
+
+    # also store data-uri snippet in content for report embed (cap size)
+    import base64
+
+    b64 = base64.b64encode(raw).decode("ascii") if len(raw) < 400_000 else ""
+    content = f"data:{mime};base64,{b64}" if b64 else f"file:{path.name}"
+    row = db.add_evidence(
+        eid,
+        title=title,
+        content=content if b64 else path.name,
+        kind="image",
+        file_path=str(path),
+        finding_id=fid,
+    )
+    return jsonify({"ok": True, "evidence": row, "url": f"/api/evidence/{row['id']}/file"})
+
+
+@app.route("/api/evidence/<int:evid>/file")
+def evidence_file(evid):
+    from flask import send_file
+
+    row = db.get_evidence(evid)
+    if not row or not row.get("file_path"):
+        return err("not_found", "Fichier introuvable", 404)
+    p = Path(row["file_path"])
+    if not p.is_file():
+        return err("not_found", "Fichier manquant", 404)
+    return send_file(p)
+
+
+# wordlists for dirbust
+@app.route("/api/wordlists")
+def api_wordlists():
+    from core.config import WORDLISTS_DIR
+    from modules.tools_ext import _wordlist
+
+    items = []
+    for p in sorted(WORDLISTS_DIR.glob("*.txt")):
+        items.append({"id": p.name, "path": str(p), "lines": sum(1 for _ in open(p, errors="ignore"))})
+    sec = Path.home() / "tools" / "SecLists" / "Discovery" / "Web-Content"
+    for name in ("common.txt", "raft-small-words.txt", "quickhits.txt", "api-endpoints.txt"):
+        p = sec / name
+        if p.is_file():
+            items.append({"id": f"seclists:{name}", "path": str(p), "lines": sum(1 for _ in open(p, errors="ignore"))})
+    return jsonify({"default": _wordlist(), "wordlists": items})
 
 
 if __name__ == "__main__":

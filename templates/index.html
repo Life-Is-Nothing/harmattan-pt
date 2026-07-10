@@ -105,9 +105,18 @@
       <div class="view-header">
         <div>
           <h1>Opérations</h1>
-          <p>Pipeline full auto ou modules unitaires — jobs async.</p>
+          <p>Wizard mission · profils Quick/Standard/Deep · pipeline · retest</p>
         </div>
-        <button id="btn-full-run">⚡ Pipeline complet</button>
+        <div class="controls-row">
+          <select id="scan-profile" style="min-width:160px" title="Profil pipeline">
+            <option value="quick">Quick</option>
+            <option value="standard" selected>Standard</option>
+            <option value="deep">Deep</option>
+            <option value="stealth">Stealth</option>
+            <option value="light">Light RAM</option>
+          </select>
+          <button id="btn-full-run">⚡ Pipeline</button>
+        </div>
       </div>
 
       <div class="stat-grid" style="margin-bottom:16px;">
@@ -115,6 +124,24 @@
         <div class="stat-card"><div class="v" id="op-targets">0</div><div class="l">Cibles</div></div>
         <div class="stat-card"><div class="v" id="op-check">0%</div><div class="l">Checklist</div></div>
         <div class="stat-card"><div class="v" id="op-auth">—</div><div class="l">Autorisé</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px;">
+        <h2>Wizard mission</h2>
+        <div class="controls-row" style="flex-wrap:wrap;gap:8px;">
+          <select id="wiz-mission" style="min-width:200px">
+            <option value="web">Web / API</option>
+            <option value="interne">Interne / LAN</option>
+            <option value="ad">Active Directory</option>
+            <option value="mixte" selected>Mixte</option>
+          </select>
+          <input type="text" id="wiz-target" placeholder="cible (IP/URL/domaine)" style="min-width:200px">
+          <button type="button" id="btn-wizard">Appliquer wizard</button>
+          <button type="button" class="secondary" id="btn-snap">📸 Snapshot retest</button>
+          <button type="button" class="secondary" id="btn-delta">Δ Delta</button>
+          <button type="button" class="secondary" id="btn-backup">⇩ Backup ZIP</button>
+        </div>
+        <pre id="wiz-out" class="code-out" style="margin-top:10px;max-height:160px;overflow:auto">—</pre>
       </div>
 
       <div class="two-col">
@@ -146,7 +173,37 @@
           <button data-mod="exploit-search">Chercher</button>
         </div>
         <div class="op-card"><h3>11 Nuclei</h3><p>Templates ProjectDiscovery</p><button data-mod="nuclei">Lancer</button></div>
-        <div class="op-card"><h3>12 Full scope</h3><p>nmap quick sur toutes les cibles</p><button data-mod="full-scope">Lancer</button></div>
+        <div class="op-card"><h3>12 Dirbust</h3><p>gobuster / ffuf chemins web</p><button data-mod="dirbust">Lancer</button></div>
+        <div class="op-card"><h3>13 Nikto</h3><p>Scan web serveur / configs</p><button data-mod="nikto">Lancer</button></div>
+        <div class="op-card"><h3>14 WhatWeb</h3><p>Fingerprint techno web</p><button data-mod="whatweb">Lancer</button></div>
+        <div class="op-card"><h3>15 SSLScan</h3><p>TLS ciphers &amp; protocoles</p><button data-mod="sslscan">Lancer</button></div>
+        <div class="op-card"><h3>16 Subfinder</h3><p>Sous-domaines passifs</p><button data-mod="subfinder">Lancer</button></div>
+        <div class="op-card"><h3>17 SMB enum</h3><p>smbclient list shares</p><button data-mod="smb">Lancer</button></div>
+        <div class="op-card"><h3>18 enum4linux</h3><p>Users · shares · policy (ng/classic)</p><button data-mod="enum4linux">Lancer</button></div>
+        <div class="op-card"><h3>19 smbmap</h3><p>Permissions partages SMB</p><button data-mod="smbmap">Lancer</button></div>
+        <div class="op-card"><h3>20 Windows enum</h3><p>Bundle enum4linux+smb+smbmap</p><button data-mod="windows-enum">Lancer</button></div>
+        <div class="op-card"><h3>21 SNMP</h3><p>Community public (onesixtyone/walk)</p><button data-mod="snmp">Lancer</button></div>
+        <div class="op-card"><h3>22 NBTScan</h3><p>NetBIOS names</p><button data-mod="nbtscan">Lancer</button></div>
+        <div class="op-card"><h3>23 Cloud recon</h3><p>M365 markers · storage probes</p><button data-mod="cloud">Lancer</button></div>
+        <div class="op-card"><h3>24 NFS</h3><p>showmount exports</p><button data-mod="nfs">Lancer</button></div>
+        <div class="op-card"><h3>25 DB ports</h3><p>MySQL · PG · Redis · Mongo…</p><button data-mod="db-ports">Lancer</button></div>
+        <div class="op-card"><h3>26 Full scope</h3><p>nmap quick sur toutes les cibles</p><button data-mod="full-scope">Lancer</button></div>
+        <div class="op-card"><h3>27 Coverage</h3><p>Score checklist + modules</p><button type="button" id="btn-coverage">Calculer</button></div>
+        <div class="op-card"><h3>28 Seed OWASP</h3><p>Findings templates manuels</p><button type="button" id="btn-seed-owasp">Créer</button></div>
+        <div class="op-card"><h3>29 Retest plan</h3><p>Findings à retester</p><button type="button" id="btn-retest-plan">Voir</button></div>
+      </div>
+      <div class="panel" style="margin-top:16px;">
+        <h2>Couverture engagement</h2>
+        <pre id="coverage-out" class="code-out">—</pre>
+      </div>
+      <div class="panel" style="margin-top:16px;">
+        <h2>Outils pentest</h2>
+        <div id="tools-summary" class="controls-row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;"></div>
+        <div id="tools-grid" class="stat-grid" style="margin:0;">Chargement…</div>
+        <p class="meta" style="margin-top:10px;">
+          Install / repair : <code>bash ~/harmattan-pt/scripts/install-pt-tools.sh</code>
+          · apt : <code>masscan</code> (pas massscan) · SecLists via git, pas le paquet Ubuntu
+        </p>
       </div>
 
       <div class="panel" style="margin-top:16px;">
@@ -156,12 +213,29 @@
       </div>
 
       <div class="panel" style="margin-top:16px;">
+        <h2>Import BloodHound / SharpHound JSON</h2>
+        <p class="meta">Colle le JSON (users/computers/groups ou graphe). Génère findings AS-REP, Kerberoast, ACE.</p>
+        <textarea id="bh-json" rows="5" style="width:100%;background:var(--bg-void);border:1px solid var(--border);color:var(--text-hi);border-radius:6px;padding:10px;font-family:var(--font-mono);font-size:11px" placeholder='{"data":[...]} ou export SharpHound'></textarea>
+        <button id="btn-import-bh" style="margin-top:10px">Importer BloodHound</button>
+      </div>
+
+      <div class="panel" style="margin-top:16px;">
         <h2>Hash identifier (offline crack prep)</h2>
         <div class="controls-row">
           <input type="text" id="hash-sample" placeholder="colle un hash" style="width:min(480px,100%)">
           <button class="secondary" id="btn-hashid" type="button">Identifier</button>
         </div>
         <pre id="hash-out" class="code-out" style="margin-top:10px;">—</pre>
+      </div>
+
+      <div class="panel" style="margin-top:16px;">
+        <h2>Preuve image (capture)</h2>
+        <div class="controls-row" style="flex-wrap:wrap;gap:8px;">
+          <input type="file" id="ev-image" accept="image/*">
+          <input type="text" id="ev-title" placeholder="Titre capture" style="min-width:160px">
+          <input type="number" id="ev-finding" placeholder="finding_id opt" style="width:110px">
+          <button type="button" id="btn-ev-upload">Uploader</button>
+        </div>
       </div>
     </section>
 
@@ -193,9 +267,20 @@
       <div class="view-header">
         <div>
           <h1>Findings</h1>
-          <p>Vulnérabilités et observations — auto + manuelles.</p>
+          <p>Vulnérabilités et observations — auto + manuelles · filtre sévérité.</p>
         </div>
-        <button id="btn-add-finding">+ Finding manuel</button>
+        <div class="controls-row">
+          <select id="findings-filter-sev" style="min-width:140px">
+            <option value="">Toutes sévérités</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+            <option value="info">Info</option>
+          </select>
+          <input type="search" id="findings-search" placeholder="Rechercher…" style="width:160px">
+          <button id="btn-add-finding">+ Finding manuel</button>
+        </div>
       </div>
       <div class="stat-grid" style="margin-bottom:16px;" id="sev-stats"></div>
       <div class="panel" id="findings-box"></div>
@@ -237,29 +322,75 @@
       <div class="view-header">
         <div>
           <h1>Rapport</h1>
-          <p>Export professionnel HTML / JSON pour le client.</p>
+          <p>Livrable cabinet d'audit — HTML / PDF / DOCX / JSON · TLP:AMBER</p>
         </div>
         <div class="controls-row">
-          <button id="btn-rep-html">HTML Pro</button>
-          <button class="secondary" id="btn-rep-pdf">PDF Pro</button>
+          <button id="btn-rep-html">HTML Cabinet</button>
+          <button class="secondary" id="btn-rep-pdf">PDF Cabinet</button>
           <button class="secondary" id="btn-rep-docx">Word DOCX</button>
           <button class="secondary" id="btn-rep-json">JSON</button>
         </div>
       </div>
+      <div class="stat-grid" style="margin-bottom:16px;" id="report-preview-stats">
+        <div class="stat-card"><div class="v" id="rp-findings">—</div><div class="l">Findings</div></div>
+        <div class="stat-card"><div class="v" id="rp-crit">—</div><div class="l">Critical+High</div></div>
+        <div class="stat-card"><div class="v" id="rp-targets">—</div><div class="l">Cibles</div></div>
+        <div class="stat-card"><div class="v" id="rp-check">—</div><div class="l">Checklist</div></div>
+      </div>
       <div class="panel">
-        <h2>Livrables clients disponibles</h2>
+        <h2>Personnalisation livrable</h2>
+        <div class="controls-row" style="flex-wrap:wrap;gap:10px;align-items:flex-end;">
+          <div>
+            <label class="meta">Thème</label><br>
+            <select id="rep-theme" style="min-width:140px">
+              <option value="cabinet">Cabinet (couverture sombre)</option>
+              <option value="light">Light / impression</option>
+              <option value="dark">Dark technique</option>
+            </select>
+          </div>
+          <div>
+            <label class="meta">Cabinet / société</label><br>
+            <input type="text" id="rep-company" placeholder="NACF · HARMATTAN-PT" style="min-width:200px">
+          </div>
+          <div>
+            <label class="meta">Classification</label><br>
+            <input type="text" id="rep-classif" placeholder="TLP:AMBER — Confidentiel client" style="min-width:240px">
+          </div>
+          <div>
+            <label class="meta">Version doc</label><br>
+            <input type="text" id="rep-docver" value="1.0" style="width:80px">
+          </div>
+          <label class="meta" style="display:flex;align-items:center;gap:6px;margin-top:18px;">
+            <input type="checkbox" id="rep-sigs" checked> Page signatures
+          </label>
+        </div>
+        <div class="controls-row" style="margin-top:12px;flex-wrap:wrap;gap:10px;">
+          <div>
+            <label class="meta">Logo client (PNG/JPG)</label><br>
+            <input type="file" id="rep-logo-file" accept="image/*">
+          </div>
+          <button type="button" class="secondary" id="btn-rep-save">Enregistrer branding</button>
+          <button type="button" class="secondary" id="btn-rep-clear-logo">Retirer logo</button>
+          <span class="meta" id="rep-logo-status">Pas de logo</span>
+        </div>
+        <div style="margin-top:14px;">
+          <label class="meta">Signataires (JSON optionnel)</label>
+          <textarea id="rep-sigs-json" rows="3" style="width:100%;background:var(--bg-void);border:1px solid var(--border);color:var(--text-hi);border-radius:6px;padding:10px;font-family:var(--font-mono);font-size:11px" placeholder='[{"role":"Auditeur","name":"M. Dupont","title":"Consultant","org":"NACF"},{"role":"Client","name":"…","title":"RSSI","org":"Client SA"}]'></textarea>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:14px;">
+        <h2>Livrable professionnel v2.4</h2>
         <ul class="rec-list">
-          <li><b>HTML Pro</b> — couverture, grade, findings détaillés, preuves, print-ready</li>
-          <li><b>PDF Pro</b> — document A4 paginé, en-têtes/pieds de page, tables pro</li>
-          <li><b>Word DOCX</b> — éditable pour personnaliser avant envoi client</li>
-          <li><b>JSON</b> — export machine / archivage / SIEM</li>
+          <li><b>HTML</b> — couverture, TOC, logo client, signatures, thèmes cabinet/light/dark</li>
+          <li><b>PDF</b> — A4, en-tête/pied, logo, page signatures, classification</li>
+          <li><b>Word DOCX</b> — éditable, logo, signatures manuscrites</li>
+          <li><b>JSON</b> — export machine + branding meta</li>
         </ul>
-        <h2 style="margin-top:16px;">Contenu inclus</h2>
+        <h2 style="margin-top:16px;">Structure</h2>
         <ul class="rec-list">
-          <li>Page de garde + classification TLP:AMBER</li>
-          <li>Synthèse exécutive + grade A–F / score 0–100</li>
-          <li>Scope, findings F-001…, remédiations, preuves</li>
-          <li>Activités techniques + cadre légal + prochaines étapes</li>
+          <li>Page de garde · logo · réf. document · classification · version</li>
+          <li>Synthèse direction · grade · top risques · CVSS · P1–P4 · SLA</li>
+          <li>Findings F-001… · roadmap · retest · annexes · légal · <b>signatures</b></li>
         </ul>
       </div>
     </section>

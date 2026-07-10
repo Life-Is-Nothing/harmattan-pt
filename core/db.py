@@ -117,8 +117,35 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> None:
             notes TEXT,
             UNIQUE(engagement_id, item_key)
         );
+        CREATE TABLE IF NOT EXISTS evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            engagement_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            kind TEXT,
+            content TEXT,
+            file_path TEXT,
+            finding_id INTEGER,
+            created TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            engagement_id INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            kind TEXT DEFAULT 'findings',
+            created TEXT NOT NULL,
+            payload TEXT NOT NULL
+        );
         """
     )
+    # Migrations soft for older DBs
+    for col_sql in (
+        "ALTER TABLE evidence ADD COLUMN file_path TEXT",
+        "ALTER TABLE evidence ADD COLUMN finding_id INTEGER",
+    ):
+        try:
+            conn.execute(col_sql)
+        except Exception:
+            pass
     conn.commit()
     log.info("DB ready %s", DB_PATH)
 
@@ -171,6 +198,45 @@ def authorize_engagement(eid: int, authorized_by: str) -> Optional[dict]:
             (authorized_by, now(), now(), eid),
         )
     log_activity(eid, "auth", f"Autorisation validée par {authorized_by}")
+    return get_engagement(eid)
+
+
+def update_engagement_meta(eid: int, patch: dict) -> Optional[dict]:
+    """Merge keys into engagement.meta JSON (report branding, signatures, etc.)."""
+    eng = get_engagement(eid)
+    if not eng:
+        return None
+    meta = dict(eng.get("meta") or {})
+    for k, v in (patch or {}).items():
+        if v is None:
+            meta.pop(k, None)
+        else:
+            meta[k] = v
+    with cursor() as cur:
+        cur.execute(
+            "UPDATE engagements SET meta=?, updated=? WHERE id=?",
+            (json.dumps(meta, ensure_ascii=False), now(), eid),
+        )
+    return get_engagement(eid)
+
+
+def update_engagement_fields(eid: int, **fields) -> Optional[dict]:
+    """Update simple engagement columns: name, client, description."""
+    allowed = {"name", "client", "description"}
+    sets = []
+    vals = []
+    for k, v in fields.items():
+        if k in allowed and v is not None:
+            sets.append(f"{k}=?")
+            vals.append(v)
+    if not sets:
+        return get_engagement(eid)
+    vals.extend([now(), eid])
+    with cursor() as cur:
+        cur.execute(
+            f"UPDATE engagements SET {', '.join(sets)}, updated=? WHERE id=?",
+            vals,
+        )
     return get_engagement(eid)
 
 
@@ -287,10 +353,24 @@ def findings_summary(eid: int) -> dict:
     }
 
 
+FINDING_STATUSES = (
+    "open",
+    "confirmed",
+    "retest",
+    "retesting",
+    "fixed",
+    "accepted",
+    "false_positive",
+    "risk_accepted",
+)
+
+
 def update_finding_status(fid: int, status: str, notes: str = "") -> Optional[dict]:
-    status = (status or "").lower()
-    if status not in ("open", "fixed", "accepted", "retest"):
-        raise ValueError("status invalide (open|fixed|accepted|retest)")
+    status = (status or "").lower().strip()
+    if status not in FINDING_STATUSES:
+        raise ValueError(
+            "status invalide (open|confirmed|retest|retesting|fixed|accepted|false_positive|risk_accepted)"
+        )
     with cursor() as cur:
         cur.execute(
             "UPDATE findings SET status=? WHERE id=?",
@@ -473,46 +553,182 @@ def ensure_checklist_complete(eid: int) -> None:
     seed_checklist(eid)
 
 
-# --- Evidence notes ---
-def add_evidence(eid: int, title: str, content: str, kind: str = "note") -> dict:
+# --- Evidence notes / files ---
+def add_evidence(
+    eid: int,
+    title: str,
+    content: str = "",
+    kind: str = "note",
+    file_path: str = "",
+    finding_id: int | None = None,
+) -> dict:
     t = now()
     with cursor() as cur:
         cur.execute(
-            """CREATE TABLE IF NOT EXISTS evidence (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                engagement_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                kind TEXT,
-                content TEXT,
-                created TEXT NOT NULL
-            )"""
-        )
-        cur.execute(
-            "INSERT INTO evidence (engagement_id, title, kind, content, created) VALUES (?,?,?,?,?)",
-            (eid, title, kind, content, t),
+            """INSERT INTO evidence
+            (engagement_id, title, kind, content, file_path, finding_id, created)
+            VALUES (?,?,?,?,?,?,?)""",
+            (eid, title, kind, content, file_path or None, finding_id, t),
         )
         eid_row = cur.lastrowid
     log_activity(eid, "evidence", f"Preuve: {title}")
-    return {"id": eid_row, "title": title, "kind": kind, "content": content, "created": t}
+    return {
+        "id": eid_row,
+        "title": title,
+        "kind": kind,
+        "content": content,
+        "file_path": file_path,
+        "finding_id": finding_id,
+        "created": t,
+    }
 
 
 def list_evidence(eid: int) -> list[dict]:
     with cursor() as cur:
         cur.execute(
-            """CREATE TABLE IF NOT EXISTS evidence (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                engagement_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                kind TEXT,
-                content TEXT,
-                created TEXT NOT NULL
-            )"""
-        )
-        cur.execute(
             "SELECT * FROM evidence WHERE engagement_id=? ORDER BY id DESC",
             (eid,),
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+def get_evidence(evid: int) -> Optional[dict]:
+    with cursor() as cur:
+        cur.execute("SELECT * FROM evidence WHERE id=?", (evid,))
+        r = cur.fetchone()
+        return dict(r) if r else None
+
+
+# --- Findings snapshots / delta (retest) ---
+def save_snapshot(eid: int, label: str = "baseline", kind: str = "findings") -> dict:
+    findings = list_findings(eid)
+    payload = {
+        "findings": [
+            {
+                "id": f.get("id"),
+                "title": f.get("title"),
+                "severity": f.get("severity"),
+                "status": f.get("status") or "open",
+                "target": f.get("target"),
+                "phase": f.get("phase"),
+                "cvss": f.get("cvss"),
+            }
+            for f in findings
+        ],
+        "count": len(findings),
+    }
+    t = now()
+    with cursor() as cur:
+        cur.execute(
+            "INSERT INTO snapshots (engagement_id, label, kind, created, payload) VALUES (?,?,?,?,?)",
+            (eid, label, kind, t, json.dumps(payload, ensure_ascii=False)),
+        )
+        sid = cur.lastrowid
+    log_activity(eid, "snapshot", f"Snapshot « {label} » · {len(findings)} findings")
+    return {"id": sid, "label": label, "created": t, "count": len(findings)}
+
+
+def list_snapshots(eid: int) -> list[dict]:
+    with cursor() as cur:
+        cur.execute(
+            "SELECT id, engagement_id, label, kind, created FROM snapshots WHERE engagement_id=? ORDER BY id DESC",
+            (eid,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def get_snapshot(sid: int) -> Optional[dict]:
+    with cursor() as cur:
+        cur.execute("SELECT * FROM snapshots WHERE id=?", (sid,))
+        r = cur.fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        try:
+            d["payload"] = json.loads(d.get("payload") or "{}")
+        except Exception:
+            d["payload"] = {}
+        return d
+
+
+def _finding_key(f: dict) -> str:
+    return f"{(f.get('title') or '').strip().lower()}|{(f.get('target') or '').strip().lower()}"
+
+
+def compare_findings(baseline: list[dict], current: list[dict]) -> dict:
+    """Delta retest: fixed / still open / new / regressed."""
+    base_map = {_finding_key(f): f for f in baseline if f.get("title")}
+    cur_map = {_finding_key(f): f for f in current if f.get("title")}
+    fixed, still_open, new, regressed, status_changed = [], [], [], [], []
+
+    for k, bf in base_map.items():
+        bs = (bf.get("status") or "open").lower()
+        if k not in cur_map:
+            if bs not in ("fixed", "false_positive", "accepted", "risk_accepted"):
+                fixed.append({**bf, "delta": "removed_or_fixed"})
+            continue
+        cf = cur_map[k]
+        cs = (cf.get("status") or "open").lower()
+        if bs in ("open", "confirmed", "retest", "retesting") and cs in ("fixed", "false_positive", "accepted", "risk_accepted"):
+            fixed.append({**cf, "delta": "fixed", "was": bs})
+        elif bs in ("fixed", "false_positive") and cs in ("open", "confirmed", "retest"):
+            regressed.append({**cf, "delta": "regressed", "was": bs})
+        elif cs in ("open", "confirmed", "retest", "retesting"):
+            still_open.append({**cf, "delta": "still_open", "was": bs})
+            if bs != cs:
+                status_changed.append({**cf, "was": bs, "now": cs})
+        elif bs != cs:
+            status_changed.append({**cf, "was": bs, "now": cs})
+
+    for k, cf in cur_map.items():
+        if k not in base_map:
+            new.append({**cf, "delta": "new"})
+
+    return {
+        "baseline_count": len(baseline),
+        "current_count": len(current),
+        "fixed": fixed,
+        "still_open": still_open,
+        "new": new,
+        "regressed": regressed,
+        "status_changed": status_changed,
+        "summary": {
+            "fixed": len(fixed),
+            "still_open": len(still_open),
+            "new": len(new),
+            "regressed": len(regressed),
+        },
+    }
+
+
+def delta_vs_snapshot(eid: int, snapshot_id: int) -> dict:
+    snap = get_snapshot(snapshot_id)
+    if not snap or snap.get("engagement_id") != eid:
+        raise ValueError("snapshot introuvable")
+    base = (snap.get("payload") or {}).get("findings") or []
+    current = list_findings(eid)
+    delta = compare_findings(base, current)
+    delta["snapshot"] = {
+        "id": snap["id"],
+        "label": snap.get("label"),
+        "created": snap.get("created"),
+    }
+    return delta
+
+
+def apply_mission_checklist(eid: int, item_keys: list[str]) -> dict:
+    """Mark suggested checklist keys as priority notes (not auto-done)."""
+    ensure_checklist_complete(eid)
+    marked = 0
+    with cursor() as cur:
+        for key in item_keys:
+            cur.execute(
+                "UPDATE checklist SET notes=? WHERE engagement_id=? AND item_key=?",
+                ("[mission] prioritaire", eid, key),
+            )
+            if cur.rowcount:
+                marked += 1
+    return {"marked": marked, "keys": item_keys}
 
 
 def list_checklist(eid: int) -> list[dict]:

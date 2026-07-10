@@ -37,10 +37,20 @@ def enumerate_target(
             open_services.append(banner)
 
     smb = None
-    if any(s["port"] in (139, 445) for s in open_services):
+    enum4 = None
+    smb_open = any(s["port"] in (139, 445) for s in open_services)
+    if smb_open:
         if progress:
-            progress(85, "SMB info…")
+            progress(80, "SMB info…")
         smb = smb_info(target)
+        if progress:
+            progress(88, "enum4linux…")
+        try:
+            from modules.tools_ext import enum4linux_scan
+
+            enum4 = enum4linux_scan(target, progress=progress)
+        except Exception as e:
+            enum4 = {"error": str(e)}
 
     if progress:
         progress(100, f"{len(open_services)} services")
@@ -49,7 +59,9 @@ def enumerate_target(
         "started": started,
         "services": open_services,
         "smb": smb,
+        "enum4linux": enum4,
         "count": len(open_services),
+        "findings": (enum4 or {}).get("findings") or [],
     }
 
 

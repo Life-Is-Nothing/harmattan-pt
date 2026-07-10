@@ -24,7 +24,7 @@ HTTP_TIMEOUT = float(os.environ.get("HPT_HTTP_TIMEOUT", "12"))
 HISTORY_LIMIT = 200
 NVD_API_KEY = os.environ.get("NVD_API_KEY", "").strip()
 
-VERSION = "2.0.0"
+VERSION = "2.5.0"
 APP_NAME = "HARMATTAN-PT"
 TAGLINE = "Full-Spectrum Penetration Testing Platform — PTES Complete"
 

@@ -10,8 +10,21 @@ from typing import Callable, Optional
 from core.validation import ValidationError, validate_target, validate_url
 
 
+def _nuclei_bin() -> str | None:
+    p = shutil.which("nuclei")
+    if p:
+        return p
+    from pathlib import Path
+    import os
+    for base in (Path.home() / "go" / "bin", Path.home() / ".local" / "bin"):
+        cand = base / "nuclei"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
 def nuclei_available() -> bool:
-    return shutil.which("nuclei") is not None
+    return _nuclei_bin() is not None
 
 
 def run_nuclei(
@@ -28,7 +41,8 @@ def run_nuclei(
     except ValidationError as e:
         return {"error": e.code, "message": e.message, "findings": []}
 
-    if not nuclei_available():
+    nuclei = _nuclei_bin()
+    if not nuclei:
         return {
             "error": "nuclei_missing",
             "message": "nuclei non installé (go install / download ProjectDiscovery)",
@@ -38,11 +52,14 @@ def run_nuclei(
     if progress:
         progress(15, f"nuclei → {target}")
 
+    # Prefer URL form for web targets
+    u = target if target.startswith("http") else f"https://{target}"
     cmd = [
-        "nuclei", "-u", target, "-jsonl", "-silent",
+        nuclei, "-u", u, "-jsonl", "-silent",
         "-severity", severity,
         "-timeout", "10",
         "-retries", "1",
+        "-c", "25",
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)

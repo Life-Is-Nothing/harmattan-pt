@@ -1,0 +1,15 @@
+C$
+ADMIN$
+IPC$
+print$
+share
+public
+users
+data
+backup
+homes
+SYSVOL
+NETLOGON
+transfer
+files
+docs

@@ -15,11 +15,35 @@ scope → recon → scanning → enum → web → AD → vulns → findings → 
 
 - **Engagements** with mandatory legal authorization gate  
 - **PTES-style checklist** (65+ items)  
-- Modules: recon, nmap, enum, CVE/NVD, web analyzer, AD probe, wireless survey, Nuclei, exploit research (searchsploit)  
+- Modules: recon, nmap, enum, CVE/NVD, web, dirbust, nikto, whatweb, sslscan, subfinder, smb, **enum4linux-ng**, smbmap, SNMP, NFS, DB ports, **cloud recon**, AD, **BloodHound import**, Nuclei, wireless, OWASP seed, coverage score, retest plan  
+- **Full pipeline** : recon → nmap → enum → vulns → web stack → cloud → Windows enum → AD/SMB → SNMP/NFS/DB → auth → coverage  
 - **Import nmap XML**, full-scope multi-target scan  
-- Findings lifecycle: open / fixed / accepted / retest  
-- Reports: **HTML · PDF · DOCX · JSON** (client-ready)  
+- Findings auto + manuels · Reports **HTML · PDF · DOCX · JSON**  
 - Async jobs with progress & cancel  
+
+### Install tools (recommandé)
+
+```bash
+# 1) enum4linux + smbmap + wordlists (user, sans root)
+bash ~/harmattan-pt/scripts/install-pt-tools.sh
+
+# 2) Paquets système Ubuntu (sudo) — noms CORRECTS :
+sudo apt update
+sudo apt install -y nmap whois dnsutils smbclient samba-common-bin ldap-utils \
+  nikto gobuster ffuf sslscan whatweb masscan hydra sqlmap \
+  snmp onesixtyone nbtscan john nfs-common
+
+# ⚠ Ubuntu n'a PAS les paquets « seclists » ni « exploitdb » par défaut
+# ⚠ orthographe : masscan (pas massscan)
+# SecLists / exploitdb : via le script install (git) ou :
+#   git clone --depth 1 https://github.com/danielmiessler/SecLists.git ~/tools/SecLists
+# searchsploit est déjà dispo (snap) chez toi
+
+# Go tools (si besoin) — déjà souvent dans ~/go/bin :
+# nuclei subfinder naabu
+```
+
+Wrappers installés dans `~/.local/bin` (enum4linux, enum4linux-ng, smbmap).
 
 ---
 
@@ -30,13 +54,11 @@ git clone https://github.com/Life-Is-Nothing/harmattan-pt.git
 cd harmattan-pt
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-sudo apt install nmap whois   # recommended
+bash scripts/install-pt-tools.sh
 ./hpt.sh
 ```
 
-Open **http://127.0.0.1:8090**
-
-Optional: install [Nuclei](https://github.com/projectdiscovery/nuclei) for template scanning.
+Open **http://127.0.0.1:8090** — cartes **18 enum4linux**, **19 smbmap**, **20 Windows enum**.
 
 ---
 
